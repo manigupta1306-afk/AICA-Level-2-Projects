@@ -1,0 +1,38 @@
+name: Build CA PDF Pro Android
+on:
+  push:
+    branches: [ca-pdf-pro-android]
+    paths:
+      - 'ca-pdf-pro-android/READY'
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ca-pdf-pro-android
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+      - run: gradle :app:assembleDebug :app:lintDebug --stacktrace
+        working-directory: ca-pdf-pro-android
+      - run: |
+          cp ca-pdf-pro-android/app/build/outputs/apk/debug/app-debug.apk CA_PDF_Pro_Android.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose CA_PDF_Pro_Android.apk
+          sha256sum CA_PDF_Pro_Android.apk > CA_PDF_Pro_Android.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CA_PDF_Pro_Android
+          path: |
+            CA_PDF_Pro_Android.apk
+            CA_PDF_Pro_Android.apk.sha256
+          if-no-files-found: error
