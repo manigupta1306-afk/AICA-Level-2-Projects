@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'in.capdfpro.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'in.capdfpro.mobile'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies { implementation 'com.tom-roush:pdfbox-android:2.0.27.0' }
