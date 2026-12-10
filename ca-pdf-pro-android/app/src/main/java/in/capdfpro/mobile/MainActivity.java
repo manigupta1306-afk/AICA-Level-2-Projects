@@ -2,12 +2,17 @@ package in.capdfpro.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.view.GestureDetector;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.widget.*;
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
@@ -30,6 +35,16 @@ public final class MainActivity extends Activity {
     private TextView files;
     private TextView status;
     private ImageView preview;
+    private Button fullPage;
+    private Dialog viewer;
+    private ImageView viewerImage;
+    private TextView viewerStatus;
+    private Button viewerPrevious;
+    private Button viewerNext;
+    private final Matrix viewerMatrix = new Matrix();
+    private float zoom = 1f;
+    private float panX;
+    private float panY;
     private EditText pages;
     private Spinner rotation;
     private int page;
@@ -66,14 +81,20 @@ public final class MainActivity extends Activity {
         preview = new ImageView(this);
         preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
         preview.setContentDescription("PDF page preview");
-        layout.addView(preview, new LinearLayout.LayoutParams(-1, dp(285)));
         preview.setVisibility(View.GONE);
+        preview.setOnClickListener(view -> openViewer());
+        fullPage = new Button(this);
+        fullPage.setAllCaps(false);
+        fullPage.setText("Full page");
+        fullPage.setVisibility(View.GONE);
+        fullPage.setOnClickListener(view -> openViewer());
+        layout.addView(fullPage, new LinearLayout.LayoutParams(-1, dp(48)));
         LinearLayout navigation = new LinearLayout(this);
         layout.addView(navigation);
         button(navigation, "Previous page", () -> showPage(page - 1));
         button(navigation, "Next page", () -> showPage(page + 1));
 
-        label(layout, "Export from the first PDF", 18);
+        label(layout, "Extract, reorder or rotate pages", 18);
         pages = new EditText(this);
         pages.setHint("All pages, or enter 3,1-2");
         pages.setSingleLine(true);
@@ -82,12 +103,13 @@ public final class MainActivity extends Activity {
         rotation.setContentDescription("Page rotation");
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"Original rotation", "Rotate right 90�", "Rotate 180�", "Rotate left 90�"});
+                new String[]{"Original rotation", "Rotate right 90°", "Rotate 180°", "Rotate left 90°"});
         rotation.setAdapter(adapter);
         layout.addView(rotation, new LinearLayout.LayoutParams(-1, dp(48)));
         button(layout, "Save selected pages as PDF", () -> export(false));
         button(layout, "Export selected text as TXT", () -> export(true));
         button(layout, "Merge PDFs in listed order", this::merge);
+        layout.addView(preview, new LinearLayout.LayoutParams(-1, dp(285)));
         if (state != null) {
             pages.setText(state.getString("pages", ""));
             rotation.setSelection(state.getInt("rotation"));
@@ -130,7 +152,7 @@ public final class MainActivity extends Activity {
                 status.setText("Choose a new output file to protect the original.");
                 return;
             }
-            run("Saving.", () -> {
+            run("Saving…", () -> {
                 try { pdf.save(output, target); }
                 finally { output.delete(); }
                 return target;
@@ -146,6 +168,7 @@ public final class MainActivity extends Activity {
             pageCount = 0;
             preview.setImageDrawable(null);
             preview.setVisibility(View.GONE);
+            fullPage.setVisibility(View.GONE);
             pages.setText("");
         }
         if (chosen != null) {
@@ -168,13 +191,143 @@ public final class MainActivity extends Activity {
         if (sources.isEmpty() || busy) return;
         if (index < 0 || (pageCount > 0 && index >= pageCount)) return;
         Uri first = sources.get(0);
-        run("Rendering page.", () -> pdf.preview(first, index), result -> {
+        if (viewerStatus != null) viewerStatus.setText("Rendering page…");
+        run("Rendering page…", () -> pdf.preview(first, index), result -> {
             page = index;
             pageCount = result.pageCount();
             preview.setImageBitmap(result.bitmap());
             preview.setVisibility(View.VISIBLE);
-            status.setText("First PDF � Page " + (page + 1) + " of " + pageCount);
+            fullPage.setVisibility(View.VISIBLE);
+            status.setText("First PDF · Page " + (page + 1) + " of " + pageCount);
+            refreshViewer();
         });
+    }
+
+    private void openViewer() {
+        if (busy || preview.getDrawable() == null || viewer != null) return;
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        viewer = dialog;
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(Color.rgb(31, 41, 55));
+        viewerImage = new ImageView(this);
+        viewerImage.setScaleType(ImageView.ScaleType.MATRIX);
+        viewerImage.setContentDescription("Full PDF page");
+        viewerImage.setOnClickListener(view -> {});
+        viewerImage.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> updateViewerMatrix());
+        ScaleGestureDetector pinch = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override public boolean onScale(ScaleGestureDetector detector) {
+                        setZoom(zoom * detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
+                        return true;
+                    }
+                });
+        GestureDetector drag = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(android.view.MotionEvent event) { return true; }
+            @Override public boolean onSingleTapUp(android.view.MotionEvent event) {
+                viewerImage.performClick();
+                return true;
+            }
+            @Override public boolean onScroll(android.view.MotionEvent start, android.view.MotionEvent end,
+                                              float dx, float dy) {
+                if (!pinch.isInProgress() && end.getPointerCount() == 1 && zoom > 1f) {
+                    panX -= dx;
+                    panY -= dy;
+                    updateViewerMatrix();
+                }
+                return true;
+            }
+        });
+        viewerImage.setOnTouchListener((view, event) -> {
+            pinch.onTouchEvent(event);
+            drag.onTouchEvent(event);
+            return true;
+        });
+        screen.addView(viewerImage, new LinearLayout.LayoutParams(-1, 0, 1));
+        viewerStatus = label(screen, "", 15);
+        viewerStatus.setTextColor(Color.WHITE);
+        viewerStatus.setGravity(android.view.Gravity.CENTER);
+        viewerStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout zoomControls = new LinearLayout(this);
+        screen.addView(zoomControls);
+        viewerButton(zoomControls, "Zoom out", () -> zoomAtCenter(zoom / 1.4f));
+        viewerButton(zoomControls, "Fit page", () -> zoomAtCenter(1f));
+        viewerButton(zoomControls, "Zoom in", () -> zoomAtCenter(zoom * 1.4f));
+        LinearLayout navigation = new LinearLayout(this);
+        screen.addView(navigation);
+        viewerPrevious = viewerButton(navigation, "Previous", () -> showPage(page - 1));
+        viewerButton(navigation, "Close", dialog::dismiss);
+        viewerNext = viewerButton(navigation, "Next", () -> showPage(page + 1));
+        dialog.setContentView(screen);
+        dialog.setOnDismissListener(ignored -> {
+            viewer = null;
+            viewerImage = null;
+            viewerStatus = null;
+            viewerPrevious = null;
+            viewerNext = null;
+        });
+        refreshViewer();
+        dialog.show();
+    }
+
+    private Button viewerButton(LinearLayout row, String title, Runnable action) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(title);
+        button.setOnClickListener(view -> action.run());
+        row.addView(button, new LinearLayout.LayoutParams(0, dp(56), 1));
+        return button;
+    }
+
+    private void refreshViewer() {
+        if (viewer == null) return;
+        BitmapDrawable pageImage = (BitmapDrawable) preview.getDrawable();
+        if (pageImage != null && (!(viewerImage.getDrawable() instanceof BitmapDrawable)
+                || ((BitmapDrawable) viewerImage.getDrawable()).getBitmap() != pageImage.getBitmap())) {
+            zoom = 1f;
+            panX = 0;
+            panY = 0;
+            viewerImage.setImageDrawable(new BitmapDrawable(getResources(), pageImage.getBitmap()));
+            updateViewerMatrix();
+        }
+        viewerStatus.setText("Page " + (page + 1) + " of " + pageCount);
+        viewerPrevious.setEnabled(!busy && page > 0);
+        viewerNext.setEnabled(!busy && page + 1 < pageCount);
+    }
+
+    private void zoomAtCenter(float target) {
+        setZoom(target, viewerImage.getWidth() / 2f, viewerImage.getHeight() / 2f);
+    }
+
+    private void setZoom(float target, float x, float y) {
+        float next = Math.max(1f, Math.min(5f, target));
+        float ratio = next / zoom;
+        float centerX = viewerImage.getWidth() / 2f;
+        float centerY = viewerImage.getHeight() / 2f;
+        panX = (panX + centerX - x) * ratio + x - centerX;
+        panY = (panY + centerY - y) * ratio + y - centerY;
+        zoom = next;
+        updateViewerMatrix();
+    }
+
+    private void updateViewerMatrix() {
+        if (viewerImage == null || viewerImage.getDrawable() == null) return;
+        int width = viewerImage.getWidth();
+        int height = viewerImage.getHeight();
+        if (width == 0 || height == 0) return;
+        int imageWidth = viewerImage.getDrawable().getIntrinsicWidth();
+        int imageHeight = viewerImage.getDrawable().getIntrinsicHeight();
+        float scale = zoom * Math.min((float) width / imageWidth, (float) height / imageHeight);
+        float excessX = scale * imageWidth - width;
+        float excessY = scale * imageHeight - height;
+        float limitX = Math.max(0, excessX / 2);
+        float limitY = Math.max(0, excessY / 2);
+        panX = Math.max(-limitX, Math.min(limitX, panX));
+        panY = Math.max(-limitY, Math.min(limitY, panY));
+        viewerMatrix.setScale(scale, scale);
+        viewerMatrix.postTranslate(-excessX / 2 + panX, -excessY / 2 + panY);
+        viewerImage.setImageMatrix(viewerMatrix);
     }
 
     private void export(boolean text) {
@@ -207,7 +360,7 @@ public final class MainActivity extends Activity {
     }
 
     private void prepare(String name, FileOperation operation) {
-        run("Preparing " + name + ".", () -> {
+        run("Preparing " + name + "…", () -> {
             File output = File.createTempFile("capdf-", ".tmp", getCacheDir());
             try {
                 operation.write(output);
@@ -231,6 +384,10 @@ public final class MainActivity extends Activity {
         busy = true;
         status.setText(message);
         buttons.forEach(button -> button.setEnabled(false));
+        if (viewer != null) {
+            viewerPrevious.setEnabled(false);
+            viewerNext.setEnabled(false);
+        }
         worker.execute(() -> {
             try {
                 T result = action.call();
@@ -248,6 +405,8 @@ public final class MainActivity extends Activity {
                     endWork();
                     String detail = problem.getLocalizedMessage();
                     status.setText(detail == null ? "The PDF operation could not be completed." : detail);
+                    refreshViewer();
+                    if (viewerStatus != null) viewerStatus.setText(status.getText());
                 });
             }
         });
@@ -300,6 +459,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (viewer != null) viewer.dismiss();
         worker.shutdown();
         super.onDestroy();
     }
